@@ -57,6 +57,9 @@ log = logging.getLogger("boltztracer")
 DEFAULT_DIR = os.path.join(".boltz", "traces")
 
 _current = contextvars.ContextVar("boltztracer_span", default=None)
+# Attributes every step opened in this context carries: how boltztracer.rl
+# says which sandbox the work is for (rl.pool.id, rl.env.index).
+_attrs = contextvars.ContextVar("boltztracer_attrs", default=None)
 # Re-entrant: opening the process-wide run happens while it is held.
 _lock = threading.RLock()
 _cfg = None
@@ -315,6 +318,9 @@ class Span:
         self._input = cfg.clean(input) if input is not None and cfg.capture else None
         self._output = None
         self._meta = {}
+        stamped = _attrs.get()
+        if stamped:
+            meta = {**stamped, **(meta or {})}
         if meta:
             self.set(**meta)
         self._token = None
@@ -523,11 +529,11 @@ def traceparent(span=None):
     return "00-%s-%s-01" % (span.trace_id, span.span_id)
 
 
-def _root(cfg, name, labels, input=None):
+def _root(cfg, name, labels, input=None, kind="agent", meta=None):
     with _lock:
         trace_id, cfg.trace_id = cfg.trace_id or os.urandom(16).hex(), None
         parent_id, cfg.parent_id = cfg.parent_id, None
-    span = Span(cfg, name, "agent", trace_id, None, labels, input, None, None, adopted=parent_id)
+    span = Span(cfg, name, kind, trace_id, None, labels, input, meta, None, adopted=parent_id)
     return span
 
 

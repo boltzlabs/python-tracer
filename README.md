@@ -248,6 +248,57 @@ subprocess.run(cmd, env={**os.environ, "TRACEPARENT": bt.traceparent()})
 
 This package does not use the OpenTelemetry SDK and does not need it.
 
+## RL rollouts
+
+OpenTelemetry's GenAI conventions name a model call; nothing names a
+reinforcement-learning rollout. `boltztracer.rl` does, with these attributes
+beside the GenAI ones:
+
+| Attribute | What it is |
+| --- | --- |
+| `rl.pool.id` | the pool the sandbox belongs to |
+| `rl.env.index` | the sandbox (environment) in the pool, from 0 |
+| `rl.episode` | the sandbox's episode, from 1 |
+| `rl.step` | the step in the episode, from 1 |
+| `rl.reward` | what the step earned |
+| `rl.return` | the return so far |
+| `rl.terminated` | the environment ended the episode (Gymnasium) |
+| `rl.truncated` | something else cut it short |
+| `rl.truncation.reason` | why: `reset`, `timeout`, `pool ended`, … |
+| `rl.episode.return`, `rl.episode.length` | the episode's totals, on the rollout span |
+
+A rollout is a trace: its root span has kind `rollout`, each step is a child
+of kind `step`, and the model calls made while a step is open nest under it.
+These names are exported as they are, not under `boltz.meta`.
+
+Tag the work you do for one sandbox, and every span made inside names it:
+
+```python
+from boltztracer import rl
+
+with rl.sandbox(pool.pool_id, i):
+    reply = client.chat.completions.create(...)
+```
+
+With the official OpenTelemetry SDK, add `rl.SpanProcessor()` to the provider
+(before the exporter) and the same tagging reaches its spans — the official
+GenAI instrumentation's, OpenLLMetry's, OpenInference's. BoltzLabs Desktop
+receives OTLP/HTTP at `http://127.0.0.1:7788/v1/traces` (its local token in
+`X-Boltz-Token`) and puts each model call on that sandbox's next step.
+
+To trace a whole rollout yourself, outside the app:
+
+```python
+with rl.rollout(pool="rp-1", env=i, episode=1, task=obs) as ro:
+    with ro.step(action) as st:
+        obs, reward, done, info = env_step(action)
+        st.result(obs, reward, terminated=done, info=info)
+```
+
+A model call's span also carries `gen_ai.input.messages` and
+`gen_ai.output.messages` in the conventions' structured form (typed parts:
+text, reasoning, tool calls) when its input is a conversation.
+
 ## What is kept
 
 Inputs and outputs are kept, with obvious credentials (API keys, bearer tokens,

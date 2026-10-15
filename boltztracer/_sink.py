@@ -23,7 +23,7 @@ __all__ = ["FileSink", "HttpSink", "to_otlp", "span_name"]
 
 log = logging.getLogger("boltztracer")
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def _dumps(obj):
@@ -200,6 +200,60 @@ def span_name(rec):
     return name
 
 
+def _parts(content):
+    """A message's content as the GenAI conventions' typed parts."""
+    if isinstance(content, str):
+        return [{"type": "text", "content": content}] if content else []
+    parts = []
+    for p in content if isinstance(content, list) else []:
+        if isinstance(p, dict) and isinstance(p.get("text"), str):
+            parts.append({"type": "text", "content": p["text"]})
+        elif isinstance(p, dict) and ("image_url" in p or p.get("type") in ("image", "input_image")):
+            parts.append({"type": "text", "content": "[image]"})
+    return parts
+
+
+def _tool_parts(calls):
+    out = []
+    for c in calls if isinstance(calls, list) else []:
+        f = c.get("function", c) if isinstance(c, dict) else {}
+        args = f.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                pass
+        out.append({"type": "tool_call", "id": c.get("id") if isinstance(c, dict) else None, "name": f.get("name"), "arguments": args})
+    return out
+
+
+def _semconv_in(value):
+    """A model call's input as gen_ai.input.messages, when it is a conversation."""
+    if isinstance(value, dict) and isinstance(value.get("messages"), list):
+        value = value["messages"]
+    if not (isinstance(value, list) and value and all(isinstance(m, dict) and "role" in m for m in value)):
+        return None
+    msgs = [{"role": m["role"], "parts": _parts(m.get("content")) + _tool_parts(m.get("tool_calls"))} for m in value]
+    return _dumps(msgs)
+
+
+def _semconv_out(value):
+    """A model call's output as gen_ai.output.messages."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parts = _parts(value)
+    elif isinstance(value, dict):
+        parts = []
+        thought = value.get("reasoning") or value.get("reasoning_content")
+        if isinstance(thought, str) and thought:
+            parts.append({"type": "reasoning", "content": thought})
+        parts += _parts(value.get("content")) + _tool_parts(value.get("tool_calls"))
+    else:
+        return None
+    return _dumps([{"role": "assistant", "parts": parts}]) if parts else None
+
+
 def _span(rec):
     attrs = [_attr("boltz.span.kind", rec["kind"])]
     op = _OPERATION.get(rec["kind"])
@@ -242,7 +296,15 @@ def _span(rec):
             attrs.append(_attr(side + ".value", rec[side] if text else _dumps(rec[side])))
             attrs.append(_attr(side + ".mime_type", "text/plain" if text else "application/json"))
     for k, v in (rec.get("meta") or {}).items():
-        attrs.append(_attr("boltz.meta." + k, v))
+        # Names that are conventions keep their own names on the wire: the
+        # GenAI ones, and boltztracer.rl's rl.* for reinforcement-learning
+        # rollouts. Anything else is this program's own, under boltz.meta.
+        attrs.append(_attr(k if k.startswith(("rl.", "gen_ai.")) else "boltz.meta." + k, v))
+    if rec["kind"] == "llm":
+        for key, value in (("gen_ai.input.messages", _semconv_in(rec.get("input"))),
+                           ("gen_ai.output.messages", _semconv_out(rec.get("output")))):
+            if value:
+                attrs.append(_attr(key, value))
     for k, v in (rec.get("totals") or {}).items():
         if v is not None:
             attrs.append(_attr("boltz.totals." + k, v))

@@ -195,6 +195,8 @@ def _record(span, top):
             labels[key[12:]] = value
         elif key.startswith("boltz.meta."):
             meta[key[11:]] = value
+        elif key.startswith("rl."):
+            meta[key] = value  # boltztracer.rl's conventions, kept as they were sent
         elif key.startswith("boltz.totals."):
             totals[key[13:]] = value
     if label_meta:
